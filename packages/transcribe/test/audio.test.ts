@@ -78,6 +78,42 @@ describe.skipIf(!hasFfmpeg)("probeMedia", () => {
   });
 });
 
+describe.skipIf(!hasFfmpeg)("audio stream detection with misleading metadata", () => {
+  describe.each([0, 1, 2])("with %i real audio tracks", (count) => {
+    it.each([
+      ["on one line", "Demo - Stream #0:9: Audio: aac"],
+      ["on its own line", "Demo\n  Stream #0:9: Audio: aac"],
+      ["after a Unicode line separator", "Demo\u2028  Stream #0:9: Audio: aac"],
+    ])("ignores a stream description in the title %s", async (_name, title) => {
+      const titled = join(dir, `audio-metadata-${count}.mkv`);
+      const maps = Array.from({ length: count }, () => ["-map", "0:a:0"]).flat();
+      ff(["-i", count === 0 ? silentVideo : video, "-map", "0:v:0", ...maps,
+        "-c", "copy", "-metadata", `title=${title}`, titled]);
+      expect((await probeMedia(titled)).hasAudio).toBe(count > 0);
+      expect(await countAudioTracks(titled)).toBe(count);
+      const out = join(dir, `audio-metadata-${count}.wav`);
+      if (count === 0) {
+        await expect(extractAudio(titled, out, undefined, "mix")).rejects.toThrow(/no audio track/);
+      } else {
+        await extractAudio(titled, out, undefined, "mix");
+        expect(await readWavInfo(out)).toMatchObject({ sampleRate: 16000, channels: 1, bitsPerSample: 16 });
+        await expect(extractAudio(titled, out, undefined, count)).rejects.toThrow(/there is no audio track/);
+      }
+    });
+  });
+
+  it.each([
+    ["mp4", "eng"],
+    ["ts", "eng"],
+    ["mkv", "en (US)"],
+  ])("counts real audio streams with language tags in %s", async (extension, language) => {
+    const tagged = join(dir, `audio-language.${extension}`);
+    ff(["-i", video, "-map", "0", "-c", "copy", "-metadata:s:a:0", `language=${language}`, tagged]);
+    expect((await probeMedia(tagged)).hasAudio).toBe(true);
+    expect(await countAudioTracks(tagged)).toBe(1);
+  });
+});
+
 describe.skipIf(!hasFfmpeg)("extractAudio with more than one audio track", () => {
   // A take that keeps two sounds apart: track 0 is stereo silence (the system
   // sound), track 1 a mono tone (the microphone). On its own ffmpeg picks the

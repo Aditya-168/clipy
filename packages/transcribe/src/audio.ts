@@ -114,6 +114,19 @@ async function unreadableInput(inputPath: string, stderr: string): Promise<strin
 const DURATION_RE = /(?:^|\n) {2}Duration:\s*(\d+):(\d{2}):(\d{2}(?:\.\d+)?)/;
 
 /**
+ * Stream headers start on their own line, with two spaces (or four inside a
+ * stream group). Metadata has a key/value prefix, not a bare stream header.
+ * Read the first stream type after the optional ID and language (which may
+ * itself contain parentheses), not an Audio: anywhere else on the line.
+ * Use a literal newline rather than `m` (see DURATION_RE).
+ */
+const STREAM_TYPE_RE = /(?:^|\n) {2,4}Stream #\d+:\d+(?:\[[^\]\r\n]*\])?(?:\([^\r\n]*?\))?: (\w+):/g;
+
+function audioStreamCount(stderr: string): number {
+  return [...stderr.matchAll(STREAM_TYPE_RE)].filter((stream) => stream[1] === "Audio").length;
+}
+
+/**
  * How long a media file is and whether it has audio, from ffmpeg's header
  * dump (the same ffmpeg as everything else here, so no ffprobe is needed).
  * A fragmented file with no header duration is decoded to its last
@@ -121,7 +134,7 @@ const DURATION_RE = /(?:^|\n) {2}Duration:\s*(\d+):(\d{2}):(\d{2}(?:\.\d+)?)/;
  */
 export async function probeMedia(inputPath: string, signal?: AbortSignal): Promise<{ durationSec: number | null; hasAudio: boolean }> {
   const header = await runFfmpeg(["-hide_banner", "-nostdin", "-i", ffmpegInput(inputPath)], signal, 64 * 1024);
-  const hasAudio = /Stream #\d+:\d+[^\n]*: Audio:/.test(header.stderr);
+  const hasAudio = audioStreamCount(header.stderr) > 0;
   const m = DURATION_RE.exec(header.stderr);
   if (m) return { durationSec: Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]), hasAudio };
   if (/No such file|Invalid data found|Permission denied|Is a directory|Error opening input/i.test(header.stderr)) {
@@ -139,11 +152,11 @@ export async function probeMedia(inputPath: string, signal?: AbortSignal): Promi
 /** How many audio streams the file has, from ffmpeg's header dump. */
 export async function countAudioTracks(inputPath: string, signal?: AbortSignal): Promise<number> {
   const header = await runFfmpeg(["-hide_banner", "-nostdin", "-i", ffmpegInput(inputPath)], signal, 64 * 1024);
-  const streams = header.stderr.match(/Stream #\d+:\d+[^\n]*: Audio:/g) ?? [];
-  if (streams.length === 0 && /No such file|Invalid data found|Permission denied|Error opening input/i.test(header.stderr)) {
+  const count = audioStreamCount(header.stderr);
+  if (count === 0 && /No such file|Invalid data found|Permission denied|Error opening input/i.test(header.stderr)) {
     throw new Error(`ffmpeg could not read ${inputPath}`);
   }
-  return streams.length;
+  return count;
 }
 
 /**
